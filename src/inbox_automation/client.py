@@ -1,0 +1,57 @@
+"""The contract between the core and a network's page.
+
+A conversation is {id, title, group, participants, unread, can_reply, folder, updated_at, last_message}.
+A message is {id, sender {id, handle, name}, outgoing, text, subject, created_at, edited, deleted, attachments [{kind, name}]}.
+A message id is "<milliseconds>.<the network's id>": the time orders messages and serves as the cursor of older pages.
+"""
+
+from collections.abc import Callable
+import time
+from typing import Protocol, Self
+
+from .errors import InboxError
+
+PAGE = 20
+
+
+class Client(Protocol):
+    me: str       # the network's lasting id of the signed-in account
+    handle: str
+    name: str
+    # True when opening a conversation marks it as read. The service then reports new messages from the list alone.
+    reading_marks_read: bool = False
+
+    async def open(self) -> Self:
+        """Open the mailbox and learn who is signed in. Raises SIGNED_OUT or CHALLENGE when only the owner can go on."""
+
+    async def shown(self) -> str:
+        """What the page shows now, without a request to the network. A change means "look again"."""
+
+    async def conversations(self, limit: int = PAGE) -> list[dict]:
+        """Latest first."""
+
+    async def messages(self, conversation: str, limit: int = PAGE, before: str | None = None) -> list[dict]:
+        """Newest first."""
+
+    async def send(self, conversation: str, text: str, before_send: Callable[[], None] | None) -> dict | None:
+        """Call before_send right before the one irreversible click. Without it, check everything but the click."""
+
+
+def page_size(limit) -> int:
+    if not isinstance(limit, int) or not 1 <= limit <= 100:
+        raise InboxError("INVALID_ARGUMENTS", "Limit must be 1-100.")
+    return limit
+
+
+def message_time(message: dict | None) -> int:
+    return int(message["id"].split(".", 1)[0]) if message else 0
+
+
+def before_time(value: str | None) -> int:
+    """The time a page of older messages ends at; without a cursor, a moment after now."""
+    if not value:
+        return int(time.time() * 1000) + 60_000
+    stamp = value.split(".", 1)[0]
+    if not stamp.isdigit() or len(stamp) > 15:
+        raise InboxError("INVALID_ARGUMENTS", "before must be a message id.")
+    return int(stamp)

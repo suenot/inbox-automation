@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "inbox-automation"
+version = "0.1.0"
+description = "Shared core of the *-automation message services: sign-in window, one-time sends, local HTTP API"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = [
+  "aiohttp>=3.12,<4",
+  "camoufox==0.5.7",
+  "playwright==1.60.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/inbox_automation"]
+
+[dependency-groups]
+dev = ["pytest==8.4.2", "pytest-asyncio==1.2.0"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
