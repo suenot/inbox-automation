@@ -1,0 +1,96 @@
+# inbox-automation
+
+The shared core of the message services in the `*-automation` family: [linkedin-automation](https://github.com/suenot/linkedin-automation) and its siblings for other social networks.
+It is a library. To read and send messages, install the package of your network.
+
+A network package describes its network and drives its page. This core does the rest:
+
+- a sign-in window and one private browser profile per account ([Camoufox](https://github.com/daijro/camoufox));
+- a journal, so a message is never sent twice for the same request ID, and a daily send limit;
+- `serve`: one HTTP API on 127.0.0.1, the same for every network, with new messages as events;
+- the command line, with one line of JSON per command and fixed exit codes.
+
+## Add a network
+
+```toml
+dependencies = ["inbox-automation @ git+https://github.com/suenot/inbox-automation@v0.1.0"]
+
+[project.scripts]
+demo-automation = "demo_automation.inbox:main"
+```
+
+```python
+from functools import partial
+from inbox_automation import Client, Network
+from inbox_automation.cli import main as run
+
+
+class Demo(Client):
+    """Drives the page: open, shown, conversations, messages, send."""
+
+
+async def signed_in(context):
+    return any(c["name"] == "session" for c in await context.cookies("https://demo.example"))
+
+
+NETWORK = Network(id="demo", title="Demo", login_url="https://demo.example/login", signed_in=signed_in, client=Demo, port=8799)
+main = partial(run, NETWORK)
+```
+
+[`client.py`](src/inbox_automation/client.py) holds the contract of `Client` and the shape of a conversation and a message. [`tests/fake.py`](tests/fake.py) is a complete invented network.
+
+Rules the core relies on:
+
+- A message id is `<milliseconds>.<the network's id>`. The time orders messages and is the cursor of older pages.
+- `send` calls `before_send()` right before the one irreversible click. A failure before it may be retried; after it the request stays `uncertain` and is never repeated.
+- `send` without `before_send` checks everything except the click.
+- `signed_in` is asked once a second while the window is open. It may also lead the owner through a second step, for example a chat PIN.
+- Set `reading_marks_read = True` when opening a conversation marks it as read. New messages are then reported from the conversation list alone, so watching does not change the mailbox.
+- Raise `SIGNED_OUT` or `CHALLENGE` when only the owner can continue. The service stops that account until the next sign-in.
+
+## Settings
+
+For a network with the id `demo`:
+
+| Variable | Default | |
+|---|---|---|
+| `DEMO_AUTOMATION_STATE_DIR` | `~/.local/state/demo-automation` | Browser profiles and the send journal, readable only by you |
+| `DEMO_AUTOMATION_DAILY_SENDS` | `40` | Messages an account may send in 24 hours |
+| `DEMO_AUTOMATION_TOKEN` | | Secret for `serve`, at least 24 characters |
+
+## HTTP API
+
+Every request needs `Authorization: Bearer <token>`.
+
+| Request | Answer |
+|---|---|
+| `GET /health` | `{status, version, core}` |
+| `GET /accounts` | `{accounts: [{account, name, handle, status, error}]}`; status is `signing_in`, `starting`, `ready`, `signed_out` or `error` |
+| `POST /accounts` | Opens a sign-in window for a new account: `202 {account, status}` |
+| `POST /accounts/{account}/login` | Opens a sign-in window for an account that was signed out |
+| `DELETE /accounts/{account}` | Deletes the session from this computer |
+| `GET /accounts/{account}/conversations?limit=20` | `{conversations: [...]}`, latest first |
+| `GET /accounts/{account}/conversations/{id}/messages?limit=20&before=MESSAGE_ID` | `{messages: [...]}`, newest first |
+| `POST /accounts/{account}/conversations/{id}/messages` | Body `{text, request_id}`; answers `{status, message, error}` |
+| `GET /events?after=CURSOR&wait=25` | Waits for new messages: `{events: [{account, conversation, message}], cursor, reset}`. `reset: true` means events may have been missed, so read the conversations again |
+
+Errors are `{error: {code, message}}`.
+
+## Command line
+
+`login`, `accounts`, `logout`, `conversations`, `messages`, `send`, `status`, `serve`; `--help` lists the options.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Done |
+| 2 | Wrong input, or a sign-in is needed |
+| 3 | Failed before anything was sent |
+| 4 | The click on Send happened, but the network did not confirm it. Look at the conversation; the same request is never sent again |
+
+## Development
+
+```bash
+uv run pytest
+```
+
+MIT

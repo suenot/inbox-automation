@@ -1,0 +1,314 @@
+"""The long-lived local service: one open mailbox per account behind a loopback HTTP API."""
+
+import asyncio
+from collections import deque
+from contextlib import asynccontextmanager
+import hmac
+from importlib.metadata import version
+from itertools import takewhile
+import os
+import secrets
+import sys
+
+from aiohttp import web
+
+from .browser import browser_session
+from .client import PAGE, message_time
+from .errors import InboxError
+from .login import sign_in
+from .network import Network
+from .state import State, account_name
+from .writes import send
+
+SIGN_IN_AGAIN = {"SIGNED_OUT", "CHALLENGE"}
+LOOK_EVERY = 3        # seconds between looks at the open page; no request to the network
+ASK_AT_LEAST = 600    # seconds between checks when the page shows no change
+RETRY = (60, 1800)    # seconds before a failed mailbox is opened again, first and longest
+STATUS = {"UNAUTHORIZED": 401, "UNKNOWN_ACCOUNT": 404, "CONVERSATION_NOT_FOUND": 404, "ACCOUNT_NOT_READY": 409, "PROFILE_BUSY": 409,
+          "REQUEST_CONFLICT": 409, "LOGIN_RUNNING": 409, "DAILY_BUDGET": 429, "RATE_LIMITED": 429}
+
+
+class Events:
+    """The last events in memory. A cursor from another run of the service is answered with reset: true."""
+
+    def __init__(self, size=500):
+        self.run, self.last, self.items, self.changed = secrets.token_hex(4), 0, deque(maxlen=size), asyncio.Condition()
+
+    async def add(self, event: dict):
+        async with self.changed:
+            self.last += 1
+            self.items.append((self.last, event))
+            self.changed.notify_all()
+
+    async def after(self, cursor: str, wait: float) -> dict:
+        run, _, number = (cursor or "").partition("-")
+        first = self.items[0][0] if self.items else self.last + 1
+        if run != self.run or not number.isdigit() or not first - 1 <= int(number) <= self.last:
+            return {"events": [], "cursor": f"{self.run}-{self.last}", "reset": True}
+        seen = int(number)
+        async with self.changed:
+            try:
+                await asyncio.wait_for(self.changed.wait_for(lambda: self.last > seen), wait)
+            except TimeoutError:
+                pass
+            return {"events": [e for n, e in self.items if n > seen], "cursor": f"{self.run}-{self.last}", "reset": False}
+
+
+class Mailbox:
+    def __init__(self, network: Network, state: State, account: str, events: Events, session=browser_session):
+        self.network, self.state, self.account, self.events, self.session = network, state, account, events, session
+        self.status, self.error, self.client, self.task = "starting", None, None, None
+        self.lock, self.broken, self.newest = asyncio.Lock(), None, None
+
+    def start(self):
+        self.task = asyncio.create_task(self._run())
+
+    async def stop(self):
+        if self.task:
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)
+            self.task = None
+
+    @asynccontextmanager
+    async def use(self):
+        """The page does one thing at a time."""
+        if self.client is None:
+            raise InboxError("ACCOUNT_NOT_READY", f"This account is not connected to {self.network.title} now.", 3)
+        async with self.lock:
+            try:
+                yield self.client
+            except InboxError as error:
+                if error.code in SIGN_IN_AGAIN:
+                    self.broken = error
+                raise
+
+    async def _run(self):
+        pause = RETRY[0]
+        while True:
+            try:
+                with self.state.lock(self.account):
+                    async with self.session(self.state.profile(self.account)) as context:
+                        client = await self.network.client(context).open()
+                        self.state.bind(self.account, client.me, client.handle, client.name)
+                        self.client, self.status, self.error, self.broken, pause = client, "ready", None, None, RETRY[0]
+                        await self._watch()
+            except InboxError as error:
+                self.error = error.json()
+                self.status = "signed_out" if error.code in SIGN_IN_AGAIN else "error"
+            except Exception as error:
+                print(f"{self.account}: {type(error).__name__}", file=sys.stderr)
+                self.error, self.status = {"code": "BROWSER_FAILED", "message": "The browser stopped; it will be opened again."}, "error"
+            finally:
+                self.client = None
+            if self.status == "signed_out":
+                return  # only the owner can continue; repeating would look like an attack
+            await asyncio.sleep(pause)
+            pause = min(pause * 2, RETRY[1])
+
+    async def _watch(self):
+        shown, asked, clock = None, 0.0, asyncio.get_running_loop().time
+        while True:
+            if self.broken:
+                raise self.broken
+            async with self.use() as client:
+                now = await client.shown()
+                if now != shown or clock() - asked > ASK_AT_LEAST:
+                    await self._collect(client)
+                    shown, asked = now, clock()
+            await asyncio.sleep(LOOK_EVERY)
+
+    async def _collect(self, client):
+        conversations = await client.conversations(PAGE)
+        known, self.newest = self.newest, {**(self.newest or {}), **{c["id"]: c["last_message"] for c in conversations}}
+        if known is None:
+            return  # the first look is the starting point, not news
+        for item in reversed(conversations):
+            last, before = item["last_message"], known.get(item["id"])
+            if last is None or (before and (last["id"] == before["id"] or message_time(last) < message_time(before))):
+                continue  # nothing new, or the newest message was deleted
+            news = [last]
+            if before and not getattr(client, "reading_marks_read", False):
+                # Some networks give whole seconds, so two messages can share a time; the known id marks the end.
+                news = list(takewhile(lambda m: m["id"] != before["id"] and message_time(m) >= message_time(before),
+                                      await client.messages(item["id"], PAGE))) or news
+            for message in reversed(news):
+                await self.events.add({"account": self.account, "conversation": item["id"], "message": message})
+
+
+class Service:
+    def __init__(self, network: Network, state: State, session=browser_session):
+        self.network, self.state, self.session = network, state, session
+        self.events, self.boxes, self.logins, self.failed = Events(), {}, {}, {}
+
+    def open(self, account: str):
+        self.boxes[account] = Mailbox(self.network, self.state, account, self.events, self.session)
+        self.boxes[account].start()
+
+    async def close(self):
+        for task in self.logins.values():
+            task.cancel()
+        await asyncio.gather(*self.logins.values(), *(b.stop() for b in self.boxes.values()), return_exceptions=True)
+
+    def box(self, account: str) -> Mailbox:
+        self.state.account(account)
+        if account not in self.boxes:
+            raise InboxError("ACCOUNT_NOT_READY", f"This account is not connected to {self.network.title} now.", 3)
+        return self.boxes[account]
+
+    def accounts(self) -> list[dict]:
+        found = {a["account"]: {"account": a["account"], "name": a["name"], "handle": a["handle"], "status": "starting", "error": None}
+                 for a in self.state.accounts()}
+        for account, box in self.boxes.items():
+            if account in found:
+                found[account].update(status=box.status, error=box.error)
+        for account, error in self.failed.items():
+            found.setdefault(account, {"account": account, "name": "", "handle": "", "status": "error"})["error"] = error
+        for account in self.logins:
+            found.setdefault(account, {"account": account, "name": "", "handle": ""}).update(status="signing_in", error=None)
+        return list(found.values())
+
+    def new_account(self) -> str:
+        taken, number = {a["account"] for a in self.state.accounts()} | self.logins.keys(), 1
+        while f"{self.network.id}-{number}" in taken:
+            number += 1
+        return f"{self.network.id}-{number}"
+
+    def login(self, account: str):
+        account_name(account)
+        if self.logins:
+            raise InboxError("LOGIN_RUNNING", "A sign-in window is already open.", 3)
+        self.failed.clear()
+        self.logins[account] = asyncio.create_task(self._login(account))
+
+    async def _login(self, account: str):
+        try:
+            box = self.boxes.pop(account, None)
+            if box:
+                await box.stop()
+            await sign_in(self.network, self.state, account, session=self.session)
+        except InboxError as error:
+            self.failed[account] = error.json()
+        except Exception as error:
+            print(f"{account}: {type(error).__name__}", file=sys.stderr)
+            self.failed[account] = {"code": "BROWSER_FAILED", "message": "The sign-in window failed."}
+        finally:
+            self.logins.pop(account, None)
+        if any(a["account"] == account for a in self.state.accounts()):
+            self.open(account)
+
+    async def forget(self, account: str):
+        account_name(account)
+        login = self.logins.get(account)
+        if login:
+            login.cancel()
+            await asyncio.gather(login, return_exceptions=True)
+        self.failed.pop(account, None)
+        box = self.boxes.pop(account, None)
+        if box:
+            await box.stop()
+        self.state.forget(account)
+
+
+def application(service: Service, token: str) -> web.Application:
+    routes = web.RouteTableDef()
+
+    @web.middleware
+    async def guard(request, handler):
+        try:
+            if not hmac.compare_digest(request.headers.get("Authorization", "").encode(), f"Bearer {token}".encode()):
+                raise InboxError("UNAUTHORIZED", "Wrong or missing token.")
+            return await handler(request)
+        except InboxError as error:
+            return web.json_response({"error": error.json()}, status=STATUS.get(error.code, 502 if error.exit_code >= 3 else 400))
+        except web.HTTPException as error:
+            return web.json_response({"error": {"code": "HTTP", "message": error.reason}}, status=error.status)
+        except Exception as error:
+            print(f"{request.method} {request.match_info.route.resource}: {type(error).__name__}", file=sys.stderr)
+            return web.json_response({"error": {"code": "BROWSER_FAILED", "message": "The browser did not finish this."}}, status=502)
+
+    def number(request, name, default):
+        value = request.query.get(name, str(default))
+        if not value.isdigit():
+            raise InboxError("INVALID_ARGUMENTS", f"{name} must be a number.")
+        return int(value)
+
+    @routes.get("/health")
+    async def health(_):
+        return web.json_response({"status": "ok", "version": service.network.version, "core": version("inbox-automation")})
+
+    @routes.get("/accounts")
+    async def accounts(_):
+        return web.json_response({"accounts": service.accounts()})
+
+    @routes.post("/accounts")
+    async def add(_):
+        account = service.new_account()
+        service.login(account)
+        return web.json_response({"account": account, "status": "signing_in"}, status=202)
+
+    @routes.post("/accounts/{account}/login")
+    async def again(request):
+        account = request.match_info["account"]
+        service.state.account(account)
+        service.login(account)
+        return web.json_response({"account": account, "status": "signing_in"}, status=202)
+
+    @routes.delete("/accounts/{account}")
+    async def forget(request):
+        await service.forget(request.match_info["account"])
+        return web.json_response({"status": "ok"})
+
+    @routes.get("/accounts/{account}/conversations")
+    async def conversations(request):
+        async with service.box(request.match_info["account"]).use() as client:
+            return web.json_response({"conversations": await client.conversations(number(request, "limit", PAGE))})
+
+    @routes.get("/accounts/{account}/conversations/{conversation}/messages")
+    async def messages(request):
+        async with service.box(request.match_info["account"]).use() as client:
+            found = await client.messages(request.match_info["conversation"], number(request, "limit", PAGE), request.query.get("before"))
+        return web.json_response({"messages": found})
+
+    @routes.post("/accounts/{account}/conversations/{conversation}/messages")
+    async def write(request):
+        try:
+            body = await request.json()
+            text, key = body["text"], body["request_id"]
+            if not isinstance(key, str):
+                raise TypeError
+        except (ValueError, KeyError, TypeError):
+            raise InboxError("INVALID_ARGUMENTS", "Send JSON with text and request_id.") from None
+        account = request.match_info["account"]
+
+        async def work():
+            async with service.box(account).use() as client:
+                return await send(service.network, service.state, account, key, request.match_info["conversation"], text, client)
+
+        # A caller that hangs up must not interrupt a send halfway.
+        payload, code = await asyncio.shield(asyncio.ensure_future(work()))
+        return web.json_response(payload, status=200 if code == 0 else 502)
+
+    @routes.get("/events")
+    async def events(request):
+        return web.json_response(await service.events.after(request.query.get("after", ""), min(number(request, "wait", 25), 55)))
+
+    app = web.Application(middlewares=[guard], client_max_size=64 * 1024)
+    app.add_routes(routes)
+
+    async def start(_):
+        for account in service.state.accounts():
+            service.open(account["account"])
+
+    async def stop(_):
+        await service.close()
+
+    app.on_startup.append(start)
+    app.on_shutdown.append(stop)
+    return app
+
+
+def serve(network: Network, state: State, port: int):
+    token = os.environ.get(network.setting("TOKEN"), "")
+    if len(token) < 24:
+        raise InboxError("TOKEN_REQUIRED", f"Set {network.setting('TOKEN')} to a secret of at least 24 characters.")
+    web.run_app(application(Service(network, state), token), host="127.0.0.1", port=port, access_log=None, print=None)
