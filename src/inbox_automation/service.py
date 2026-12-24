@@ -120,13 +120,16 @@ class Mailbox:
     async def _collect(self, client):
         # The start remembers more than it watches: when one of the newest is deleted, an old one moves up into the page, and that is not news.
         conversations = await client.conversations(MOST if self.newest is None else PAGE)
-        known, self.newest = self.newest, {**(self.newest or {}), **{c["id"]: c["last_message"] for c in conversations}}
+        known = self.newest
+        if known is not None and len(conversations) == PAGE and news_in(conversations[-1], known):
+            conversations = await client.conversations(MOST)  # news to the end of the page: more may stand behind it
+        self.newest = {**(known or {}), **{c["id"]: c["last_message"] for c in conversations}}
         if known is None:
             return  # the first look is the starting point, not news
         for item in reversed(conversations):
             last, before = item["last_message"], known.get(item["id"])
-            if last is None or (before and (last["id"] == before["id"] or message_time(last) < message_time(before))):
-                continue  # nothing new, or the newest message was deleted
+            if not news_in(item, known):
+                continue
             news = [last]
             if before and not getattr(client, "reading_marks_read", False):
                 # Some networks give whole seconds, so two messages can share a time; the known id marks the end.
@@ -134,6 +137,12 @@ class Mailbox:
                                       await client.messages(item["id"], PAGE))) or news
             for message in reversed(news):
                 await self.events.add({"account": self.account, "conversation": item["id"], "message": message})
+
+
+def news_in(item: dict, known: dict) -> bool:
+    """False when nothing is new, or when the newest message was deleted."""
+    last, before = item["last_message"], known.get(item["id"])
+    return last is not None and not (before and (last["id"] == before["id"] or message_time(last) < message_time(before)))
 
 
 class Service:

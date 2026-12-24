@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "inbox-automation"
-version = "0.3.1"
+version = "0.3.2"
 description = "Shared core of the *-automation message services: sign-in window, one-time sends, local HTTP API"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"

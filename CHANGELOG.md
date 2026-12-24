@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-24
+
+### Fixed
+
+- More than 20 conversations with news at one look are all reported. The service watches the 20 newest, so on a busy account, or on a network it looks at only every few minutes, the rest went by without an event. When the last conversation of the page has news too, it now asks for 100.
+
 ## [0.3.1] - 2026-12-24
 
 ### Fixed
