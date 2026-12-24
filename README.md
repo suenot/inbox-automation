@@ -13,7 +13,7 @@ A network package describes its network and drives its page. This core does the 
 ## Add a network
 
 ```toml
-dependencies = ["inbox-automation @ git+https://github.com/suenot/inbox-automation@v0.2.0"]
+dependencies = ["inbox-automation @ git+https://github.com/suenot/inbox-automation@v0.3.0"]
 
 [project.scripts]
 demo-automation = "demo_automation.inbox:main"
@@ -44,7 +44,7 @@ Rules the core relies on:
 - A message id is `<milliseconds>.<the network's id>`. The time orders messages and is the cursor of older pages.
 - `send` calls `before_send()` right before the one irreversible click. A failure before it may be retried; after it the request stays `uncertain` and is never repeated.
 - `send` without `before_send` checks everything except the click.
-- `send` returns the id and time the network gave the message, never invented ones. When the network accepts a message without naming it, `accepted_message` finds it in the conversation; if it does not show up there, the request is `uncertain`.
+- `send` returns the id and time the network gave the message, never invented ones. When the network accepts a message without naming it, `accepted_message` finds it in the conversation; the client passes the ids it read right before the click, so an earlier message with the same words is not mistaken for the new one. If the message does not show up there, the request is `uncertain`.
 - `signed_in` is asked once a second while the window is open. It may also lead the owner through a second step, for example a chat PIN.
 - Set `reading_marks_read = True` when opening a conversation marks it as read. New messages are then reported from the conversation list alone, so watching does not change the mailbox.
 - Raise `SIGNED_OUT` or `CHALLENGE` when only the owner can continue. The service stops that account until the next sign-in.

@@ -60,18 +60,19 @@ def before_time(value: str | None) -> int:
     return int(stamp)
 
 
-async def accepted_message(client: Client, conversation: str, text: str, clicked_at: int, within: float = 20) -> dict:
-    """The message a network took without naming it in its answer, as the conversation shows it. clicked_at is in milliseconds.
+async def accepted_message(client: Client, conversation: str, text: str, clicked_at: int, known: set[str], within: float = 20) -> dict:
+    """The message a network took without naming it in its answer, as the conversation shows it.
 
-    Only for a send the network has accepted. Nothing here proves the opposite, so every failure is an uncertain one."""
+    clicked_at is in milliseconds. known holds the ids the conversation showed right before the click, so an earlier message with the same words is never taken for this one.
+    Only for a send the network has answered without refusing it. Nothing here proves that it was not sent, so every failure is an uncertain one."""
     deadline = time.monotonic() + within
     while True:
         try:
             for item in await client.messages(conversation):
-                if item["outgoing"] and message_time(item) >= clicked_at - CLOCKS_APART and item["text"].split() == text.split():
+                if item["outgoing"] and item["id"] not in known and message_time(item) >= clicked_at - CLOCKS_APART and item["text"].split() == text.split():
                     return {"id": item["id"], "created_at": item["created_at"]}
         except Exception:
             pass  # the next look may work
         if time.monotonic() >= deadline:
-            raise InboxError("SUBMISSION_UNCERTAIN", "The message was accepted, but the conversation does not show it yet; look there before another request.", 4)
+            raise InboxError("SUBMISSION_UNCERTAIN", "The network answered the send, but the conversation does not show the message yet; look there before another request.", 4)
         await asyncio.sleep(LOOK_AGAIN)
