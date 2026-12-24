@@ -49,18 +49,27 @@ async def send(network: Network, state: State, account: str, request: str, conve
         state.finish(account, request, "submitting")  # on disk before the one irreversible action
         submitted = True
 
+    async def work():
+        try:
+            message = await client.send(conversation, text, before_send)
+        except BaseException as exc:
+            if isinstance(exc, InboxError):
+                error = exc
+            elif submitted:
+                error = InboxError("SUBMISSION_UNCERTAIN", f"{network.title} did not confirm the send; look at the conversation before another request.", 4)
+            else:
+                error = InboxError("TECHNICAL_FAILURE", "The send failed before anything was sent.", 3)
+            state.finish(account, request, "uncertain" if submitted else "failed", error.json())
+            if not isinstance(exc, Exception):
+                raise
+            return output(state.get(account, request)), 4 if submitted else error.exit_code
+        state.finish(account, request, "sent", result=message)
+        return output(state.get(account, request)), 0
+
     try:
-        message = await client.send(conversation, text, before_send)
-    except BaseException as exc:
-        if isinstance(exc, InboxError):
-            error = exc
-        elif submitted:
-            error = InboxError("SUBMISSION_UNCERTAIN", f"{network.title} did not confirm the send; look at the conversation before another request.", 4)
-        else:
-            error = InboxError("TECHNICAL_FAILURE", "The send failed before anything was sent.", 3)
-        state.finish(account, request, "uncertain" if submitted else "failed", error.json())
-        if not isinstance(exc, Exception):
+        return await work()
+    except Exception:
+        if not submitted:
             raise
-        return output(state.get(account, request)), 4 if submitted else error.exit_code
-    state.finish(account, request, "sent", result=message)
-    return output(state.get(account, request)), 0
+        # Only the journal can fail here. Its row still says "submitting", so this request is never sent again.
+        raise InboxError("SUBMISSION_UNCERTAIN", "The message may have been sent, but the journal could not record it; look at the conversation before another request.", 4) from None
