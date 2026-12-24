@@ -27,11 +27,11 @@ def at_once(monkeypatch):
 async def test_an_accepted_message_is_found_in_its_conversation():
     others = [message(5, CLICKED + 5, "hello there"), message(4, CLICKED + 4, "other", True), message(1, CLICKED - 60_000, "hello there", True)]
     mailbox = Mailbox(RuntimeError("private detail"), others, [message(6, CLICKED - 900, "hello  there", True), *others])
-    assert await accepted_message(mailbox, "c1", "hello\nthere", CLICKED) == {"id": f"{CLICKED - 900}.m6", "created_at": None}
+    assert await accepted_message(mailbox, "c1", "hello\nthere", CLICKED, set()) == {"id": f"{CLICKED - 900}.m6", "created_at": None}
 
 
-@pytest.mark.parametrize("look", [[], [message(1, CLICKED - 60_000, "hello", True)], RuntimeError("private detail")])
+@pytest.mark.parametrize("look", [[], [message(1, CLICKED - 60_000, "hello", True)], [message(2, CLICKED - 5000, "hello", True)], RuntimeError("private detail")])
 async def test_a_message_that_does_not_show_up_is_uncertain(look):
     with pytest.raises(InboxError) as failure:
-        await accepted_message(Mailbox(look), "c1", "hello", CLICKED, within=0.02)
+        await accepted_message(Mailbox(look), "c1", "hello", CLICKED, {f"{CLICKED - 5000}.m2"}, within=0.02)
     assert (failure.value.code, failure.value.exit_code) == ("SUBMISSION_UNCERTAIN", 4) and "private" not in str(failure.value)

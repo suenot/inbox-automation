@@ -115,7 +115,14 @@ def execute(network, args) -> tuple[dict, int]:
         from .service import serve
         serve(network, state, args.port)
         return {}, 0
-    return asyncio.run(run(network, state, args))
+    try:
+        return asyncio.run(run(network, state, args))
+    except KeyboardInterrupt:
+        # Only the journal knows whether the click was before the interruption.
+        row = state.get(args.account, args.request_id) if args.command == "send" and not args.dry_run else None
+        if row and row["status"] in {"submitting", "sent", "uncertain"}:
+            raise InboxError("INTERRUPTED", "Interrupted, but the message may have been sent; ask status before another request.", 4) from None
+        raise
 
 
 def main(network: Network, argv=None) -> int:
@@ -130,7 +137,7 @@ def main(network: Network, argv=None) -> int:
     except InboxError as error:
         payload, code = {"status": "failed", "error": error.json()}, error.exit_code
     except KeyboardInterrupt:
-        payload, code = {"status": "failed", "error": {"code": "INTERRUPTED", "message": "Interrupted; ask status before another send."}}, 3
+        payload, code = {"status": "failed", "error": {"code": "INTERRUPTED", "message": "Interrupted."}}, 3
     except Exception as error:
         print(type(error).__name__, file=sys.stderr)
         payload, code = {"status": "failed", "error": {"code": "TECHNICAL_FAILURE", "message": "The local state or the browser failed."}}, 3
