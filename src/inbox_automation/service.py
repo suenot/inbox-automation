@@ -13,7 +13,7 @@ import sys
 from aiohttp import web
 
 from .browser import browser_session
-from .client import PAGE, message_time
+from .client import MOST, PAGE, message_time
 from .errors import InboxError
 from .login import sign_in
 from .network import Network
@@ -118,7 +118,8 @@ class Mailbox:
             await asyncio.sleep(LOOK_EVERY)
 
     async def _collect(self, client):
-        conversations = await client.conversations(PAGE)
+        # The start remembers more than it watches: when one of the newest is deleted, an old one moves up into the page, and that is not news.
+        conversations = await client.conversations(MOST if self.newest is None else PAGE)
         known, self.newest = self.newest, {**(self.newest or {}), **{c["id"]: c["last_message"] for c in conversations}}
         if known is None:
             return  # the first look is the starting point, not news

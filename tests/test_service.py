@@ -91,6 +91,15 @@ async def test_a_network_that_marks_as_read_is_watched_from_the_list(api):
     assert await news(api, 1, message(2, 2000, "one"), message(3, 3000, "two")) == ["two"]
 
 
+async def test_an_old_conversation_that_moves_up_is_not_news(api):
+    api.context.mailbox |= {f"old{n}": [message(100 + n, 900 - n, "old")] for n in range(30)}
+    await signed(api)
+    await asyncio.sleep(0.1)
+    for n in range(5):
+        del api.context.mailbox[f"old{n}"]
+    assert await news(api, 1, message(2, 2000, "new")) == ["new"]
+
+
 async def test_an_ended_session_stops_and_says_so(api):
     await signed(api)
     api.context.signed_in = False

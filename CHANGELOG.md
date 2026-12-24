@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-24
+
+### Fixed
+
+- Deleting one of the newest conversations no longer reports an old one as new. The service watches the 20 newest; after a deletion the 21st moved up and looked like a conversation that had just begun. The first look now remembers 100.
+
 ## [0.3.0] - 2026-12-24
 
 ### Changed
