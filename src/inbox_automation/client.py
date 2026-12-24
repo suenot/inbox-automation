@@ -5,6 +5,7 @@ A message is {id, sender {id, handle, name}, outgoing, text, subject, created_at
 A message id is "<milliseconds>.<the network's id>": the time orders messages and serves as the cursor of older pages.
 """
 
+import asyncio
 from collections.abc import Callable
 import time
 from typing import Protocol, Self
@@ -12,6 +13,8 @@ from typing import Protocol, Self
 from .errors import InboxError
 
 PAGE = 20
+CLOCKS_APART = 10_000  # milliseconds this computer's clock may be ahead of the network's
+LOOK_AGAIN = 2          # seconds between two looks for a sent message
 
 
 class Client(Protocol):
@@ -55,3 +58,20 @@ def before_time(value: str | None) -> int:
     if not stamp.isdigit() or len(stamp) > 15:
         raise InboxError("INVALID_ARGUMENTS", "before must be a message id.")
     return int(stamp)
+
+
+async def accepted_message(client: Client, conversation: str, text: str, clicked_at: int, within: float = 20) -> dict:
+    """The message a network took without naming it in its answer, as the conversation shows it. clicked_at is in milliseconds.
+
+    Only for a send the network has accepted. Nothing here proves the opposite, so every failure is an uncertain one."""
+    deadline = time.monotonic() + within
+    while True:
+        try:
+            for item in await client.messages(conversation):
+                if item["outgoing"] and message_time(item) >= clicked_at - CLOCKS_APART and item["text"].split() == text.split():
+                    return {"id": item["id"], "created_at": item["created_at"]}
+        except Exception:
+            pass  # the next look may work
+        if time.monotonic() >= deadline:
+            raise InboxError("SUBMISSION_UNCERTAIN", "The message was accepted, but the conversation does not show it yet; look there before another request.", 4)
+        await asyncio.sleep(LOOK_AGAIN)

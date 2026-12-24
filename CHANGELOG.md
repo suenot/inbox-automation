@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-24
+
+### Added
+
+- `accepted_message`: finds a message in its conversation when the network accepted it but did not name it in its answer. A network package no longer has to invent an id for it; a message that does not show up is reported as `uncertain`.
+
 ## [0.1.0] - 2026-12-24
 
 ### Added
