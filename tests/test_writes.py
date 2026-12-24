@@ -74,9 +74,10 @@ async def test_a_journal_that_fails_after_the_boundary_does_not_look_like_nothin
         finish(account, request, status, *args, **kwargs)
 
     monkeypatch.setattr(state, "finish", full)
-    with pytest.raises(InboxError) as failure:
-        await send(NETWORK, state, "main", "r1", "c1", "hello", client)
-    assert (failure.value.code, failure.value.exit_code, client.sent) == ("SUBMISSION_UNCERTAIN", 4, 1)
+    for _ in range(2):  # the send, and the same request again while the journal still fails
+        with pytest.raises(InboxError) as failure:
+            await send(NETWORK, state, "main", "r1", "c1", "hello", client)
+        assert (failure.value.code, failure.value.exit_code, client.calls) == ("SUBMISSION_UNCERTAIN", 4, 1)
     monkeypatch.undo()
     payload, code = await send(NETWORK, state, "main", "r1", "c1", "hello", client)
     assert (payload["status"], code, client.calls) == ("uncertain", 4, 1)

@@ -22,6 +22,10 @@ def output(row: dict) -> dict:
             "error": json.loads(row["error"]) if row["error"] else None}
 
 
+def unrecorded() -> InboxError:
+    return InboxError("SUBMISSION_UNCERTAIN", "The message may have been sent, but the journal could not record it; look at the conversation before another request.", 4)
+
+
 async def send(network: Network, state: State, account: str, request: str, conversation: str, text: str, client, dry_run=False):
     """Returns (payload, exit code). The caller serializes sends of one account."""
     request_id(request)
@@ -36,7 +40,10 @@ async def send(network: Network, state: State, account: str, request: str, conve
     if row:
         if row["fingerprint"] != fingerprint:
             raise InboxError("REQUEST_CONFLICT", "This request ID was already used for a different message.")
-        row = state.recover(row)
+        try:
+            row = state.recover(row)
+        except Exception:
+            raise unrecorded() from None
         if row["status"] in {"sent", "uncertain"}:
             return output(row), 0 if row["status"] == "sent" else 4
     if state.sent_count(account) >= network.daily_budget():
@@ -72,4 +79,4 @@ async def send(network: Network, state: State, account: str, request: str, conve
         if not submitted:
             raise
         # Only the journal can fail here. Its row still says "submitting", so this request is never sent again.
-        raise InboxError("SUBMISSION_UNCERTAIN", "The message may have been sent, but the journal could not record it; look at the conversation before another request.", 4) from None
+        raise unrecorded() from None
