@@ -3,7 +3,8 @@ import asyncio
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from fake import NETWORK, Context, message, session_of
+from fake import NETWORK, Context, Demo, message, session_of
+from inbox_automation import InboxError
 from inbox_automation import service as module
 from inbox_automation.service import Events, Service, application
 from inbox_automation.state import State
@@ -15,6 +16,7 @@ READY = {"account": "demo-1", "name": "Max Owner", "handle": "max-owner", "statu
 @pytest.fixture
 async def api(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "LOOK_EVERY", 0.01)
+    monkeypatch.setattr(module, "RETRY", (0.01, 0.01))
     context = Context({"c1": [message(1, 1000)]})
     service = Service(NETWORK, State(tmp_path / "state"), session_of(context))
     async with TestClient(TestServer(application(service, TOKEN)), headers={"Authorization": f"Bearer {TOKEN}"}) as client:
@@ -107,6 +109,41 @@ async def test_news_behind_the_watched_page_is_not_lost(api):
     for n in range(30):
         api.context.mailbox[f"busy{n}"].append(message(200 + n, 3000 - n, f"new{n}"))
     assert sorted(await news(api, 31, message(2, 4000, "new"))) == sorted(["new", *(f"new{n}" for n in range(30))])
+
+
+def unreadable(monkeypatch, failures):
+    """The next reads of a history fail; returns the conversations that were asked for."""
+    asked, read = [], Demo.messages
+
+    async def messages(self, conversation, limit=20, before=None):
+        asked.append(conversation)
+        if len(asked) <= failures:
+            raise InboxError("NETWORK_ERROR", "Demo did not answer.")
+        return await read(self, conversation, limit, before)
+
+    monkeypatch.setattr(Demo, "messages", messages)
+    return asked
+
+
+async def test_a_failed_read_loses_no_news(api, monkeypatch):
+    api.context.mailbox["c2"] = [message(10, 900)]
+    await signed(api)
+    await asyncio.sleep(0.1)
+    unreadable(monkeypatch, 1)
+    api.context.mailbox["c2"] += [message(11, 1900, "first"), message(12, 1950, "second")]
+    assert await news(api, 4, message(2, 2000, "one"), message(3, 3000, "two")) == ["first", "second", "one", "two"]
+
+
+async def test_news_is_taken_from_the_list_when_no_history_can_be_read(api, monkeypatch):
+    api.context.mailbox["c2"] = [message(10, 900)]
+    await signed(api)
+    await asyncio.sleep(0.1)
+    asked = unreadable(monkeypatch, 1000)
+    api.context.mailbox["c2"] += [message(11, 1900, "first"), message(12, 1950, "second")]
+    assert await news(api, 2, message(2, 2000, "one"), message(3, 3000, "two")) == ["second", "two"]
+    await asyncio.sleep(0.1)
+    assert asked == ["c2", "c2", "c1"]  # opened again once, then nothing is asked twice
+    assert (await ready(api))["status"] == "ready"
 
 
 async def test_an_ended_session_stops_and_says_so(api):

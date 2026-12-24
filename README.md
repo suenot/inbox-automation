@@ -13,7 +13,7 @@ A network package describes its network and drives its page. This core does the 
 ## Add a network
 
 ```toml
-dependencies = ["inbox-automation @ git+https://github.com/suenot/inbox-automation@v0.3.3"]
+dependencies = ["inbox-automation @ git+https://github.com/suenot/inbox-automation@v0.3.4"]
 
 [project.scripts]
 demo-automation = "demo_automation.inbox:main"
@@ -86,7 +86,7 @@ Errors are `{error: {code, message}}`.
 | 0 | Done |
 | 2 | Wrong input, or a sign-in is needed |
 | 3 | Failed before anything was sent |
-| 4 | The click on Send happened, but the network did not confirm it. Look at the conversation; the same request is never sent again |
+| 4 | The click on Send happened, but the network did not confirm it or the result could not be saved. Look at the conversation; the same request is never sent again |
 
 ## Development
 
