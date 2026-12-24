@@ -3,6 +3,7 @@
 A conversation is {id, title, group, participants, unread, can_reply, folder, updated_at, last_message}.
 A message is {id, sender {id, handle, name}, outgoing, text, subject, created_at, edited, deleted, attachments [{kind, name}]}.
 A message id is "<milliseconds>.<the network's id>": the time orders messages and serves as the cursor of older pages.
+A network that does not say when a message was written puts there a number that keeps the order and never changes; created_at tells the time as well as it is known.
 """
 
 import asyncio
@@ -13,6 +14,7 @@ from typing import Protocol, Self
 from .errors import InboxError
 
 PAGE = 20
+MOST = 100
 CLOCKS_APART = 10_000  # milliseconds this computer's clock may be ahead of the network's
 LOOK_AGAIN = 2          # seconds between two looks for a sent message
 
@@ -41,8 +43,8 @@ class Client(Protocol):
 
 
 def page_size(limit) -> int:
-    if not isinstance(limit, int) or not 1 <= limit <= 100:
-        raise InboxError("INVALID_ARGUMENTS", "Limit must be 1-100.")
+    if not isinstance(limit, int) or not 1 <= limit <= MOST:
+        raise InboxError("INVALID_ARGUMENTS", f"Limit must be 1-{MOST}.")
     return limit
 
 
