@@ -12,7 +12,8 @@ import sqlite3
 from .errors import InboxError
 
 TRANSITIONS = {"preparing": {"failed", "submitting"}, "submitting": {"uncertain", "sent"}, "uncertain": {"uncertain"}}
-INTERRUPTED = {"code": "INTERRUPTED_SUBMISSION", "message": "The send was interrupted; look at the conversation before another request."}
+INTERRUPTED = {"code": "INTERRUPTED_SUBMISSION", "message": "Interrupted at the last step; look whether it arrived before another request."}
+POSTS = "@posts"   # stands in the journal where a message has its conversation
 
 
 def private_dir(path: Path) -> Path:
@@ -115,23 +116,29 @@ class State:
             row = db.execute("SELECT * FROM requests WHERE account=? AND request_id=?", (account, request)).fetchone()
         return dict(row) if row else None
 
-    def sent_count(self, account: str, hours: int = 24) -> int:
+    def posts(self, account: str, limit: int) -> list[dict]:
+        """Latest first."""
+        with self.connect() as db:
+            return [dict(r) for r in db.execute("SELECT * FROM requests WHERE account=? AND conversation=? ORDER BY updated_at DESC, rowid DESC LIMIT ?",
+                                                (account, POSTS, limit))]
+
+    def sent_count(self, account: str, hours: int = 24, posts=False) -> int:
         with self.connect() as db:
             return db.execute("""SELECT COUNT(*) FROM requests WHERE account=? AND status IN ('submitting','sent','uncertain')
-                AND updated_at >= datetime('now', ?)""", (account, f"-{int(hours)} hours")).fetchone()[0]
+                AND updated_at >= datetime('now', ?) AND (conversation=?) = ?""", (account, f"-{int(hours)} hours", POSTS, posts)).fetchone()[0]
 
-    def start(self, account: str, request: str, conversation: str, fingerprint: str):
+    def start(self, account: str, request: str, conversation: str, fingerprint: str, result=None):
         with self.connect() as db:
-            db.execute("""INSERT INTO requests (account, request_id, conversation, fingerprint, status) VALUES (?,?,?,?,'preparing')
+            db.execute("""INSERT INTO requests (account, request_id, conversation, fingerprint, status, result) VALUES (?,?,?,?,'preparing',?)
                 ON CONFLICT(account, request_id) DO UPDATE SET status='preparing', error=NULL, updated_at=CURRENT_TIMESTAMP
-                WHERE status IN ('preparing','failed')""", (account, request, conversation, fingerprint))
+                WHERE status IN ('preparing','failed')""", (account, request, conversation, fingerprint, canonical(result) if result is not None else None))
 
     def finish(self, account: str, request: str, status: str, error=None, result=None):
         with self.connect() as db:
             row = db.execute("SELECT status FROM requests WHERE account=? AND request_id=?", (account, request)).fetchone()
             if not row or status not in TRANSITIONS.get(row["status"], set()):
                 raise InboxError("INVALID_TRANSITION", "Invalid journal status transition.", 3)
-            db.execute("UPDATE requests SET status=?, error=?, result=?, updated_at=CURRENT_TIMESTAMP WHERE account=? AND request_id=?",
+            db.execute("UPDATE requests SET status=?, error=?, result=COALESCE(?, result), updated_at=CURRENT_TIMESTAMP WHERE account=? AND request_id=?",
                        (status, canonical(error) if error else None, canonical(result) if result is not None else None, account, request))
 
     def recover(self, row: dict) -> dict:

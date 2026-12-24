@@ -13,6 +13,7 @@ import time
 from typing import Protocol, Self
 
 from .errors import InboxError
+from .publishing import Post
 
 PAGE = 20
 MOST = 100
@@ -41,6 +42,11 @@ class Client(Protocol):
 
     async def send(self, conversation: str, text: str, before_send: Callable[[], None] | None) -> dict | None:
         """Call before_send right before the one irreversible click. Without it, check everything but the click."""
+
+    async def publish(self, post: Post, before_send: Callable[[], None] | None) -> str | None:
+        """Only for a network with publishing. Works like send, in a page of its own that it closes, while the other methods go on in theirs.
+
+        Returns the address of the post, or None when the network took it without telling the address."""
 
 
 def page_size(limit) -> int:

@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-25
+
+### Added
+
+- Posts. A network that sets `Network.publishing` and gives its client `publish` gets `GET /publishing`, `POST` and `GET /accounts/{account}/posts` and the command `publish`, with the same promise as messages: one click per request ID, never repeated after an unknown outcome. Files are uploaded with the request, checked before the page is opened and removed after it.
+- `<ID>_AUTOMATION_DAILY_POSTS`: a daily limit of posts, apart from the one of messages.
+
+### Changed
+
+- The conversation id `@posts` is reserved for the journal of posts.
+- The texts of `SUBMISSION_UNCERTAIN` and `INTERRUPTED` no longer speak of messages alone.
+
 ## [0.3.4] - 2026-12-25
 
 ### Fixed

@@ -6,6 +6,8 @@ from importlib.metadata import PackageNotFoundError, version
 import os
 from pathlib import Path
 
+from .publishing import Publishing
+
 
 @dataclass(frozen=True)
 class Network:
@@ -18,6 +20,7 @@ class Network:
     daily_sends: int = 40
     max_text: int = 8000
     chrome_cookies: Callable[[str], list[dict]] | None = None   # Chrome profile name -> cookies; adds --chrome-profile
+    publishing: Publishing | None = None   # what the client can publish
 
     @property
     def package(self) -> str:
@@ -38,7 +41,13 @@ class Network:
         return Path(root).expanduser().absolute()
 
     def daily_budget(self) -> int:
+        return self._limit("DAILY_SENDS", self.daily_sends)
+
+    def daily_posts(self) -> int:
+        return self._limit("DAILY_POSTS", self.publishing.daily_posts if self.publishing else 0)
+
+    def _limit(self, name: str, default: int) -> int:
         try:
-            return max(0, int(os.environ.get(self.setting("DAILY_SENDS"), self.daily_sends)))
+            return max(0, int(os.environ.get(self.setting(name), default)))
         except ValueError:
-            return self.daily_sends
+            return default

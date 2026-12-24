@@ -8,16 +8,18 @@ from importlib.metadata import version
 from itertools import takewhile
 import os
 import secrets
+import shutil
 import sys
 
 from aiohttp import web
 
 from .browser import browser_session
-from .client import MOST, PAGE, message_time
+from .client import MOST, PAGE, message_time, page_size
 from .errors import InboxError
 from .login import sign_in
 from .network import Network
-from .state import State, account_name
+from .posts import accept, output, publish, received, settled
+from .state import POSTS, State, account_name, private_dir
 from .writes import send
 
 SIGN_IN_AGAIN = {"SIGNED_OUT", "CHALLENGE"}
@@ -25,7 +27,8 @@ LOOK_EVERY = 3        # seconds between looks at the open page; no request to th
 ASK_AT_LEAST = 600    # seconds between checks when the page shows no change
 RETRY = (60, 1800)    # seconds before a failed mailbox is opened again, first and longest
 STATUS = {"UNAUTHORIZED": 401, "UNKNOWN_ACCOUNT": 404, "CONVERSATION_NOT_FOUND": 404, "ACCOUNT_NOT_READY": 409, "PROFILE_BUSY": 409,
-          "REQUEST_CONFLICT": 409, "LOGIN_RUNNING": 409, "DAILY_BUDGET": 429, "RATE_LIMITED": 429}
+          "REQUEST_CONFLICT": 409, "LOGIN_RUNNING": 409, "PUBLISH_RUNNING": 409, "REQUEST_NOT_FOUND": 404, "NOT_SUPPORTED": 404, "TOO_LARGE": 413,
+          "DAILY_BUDGET": 429, "RATE_LIMITED": 429}
 
 
 class Events:
@@ -59,6 +62,7 @@ class Mailbox:
         self.network, self.state, self.account, self.events, self.session = network, state, account, events, session
         self.status, self.error, self.client, self.task = "starting", None, None, None
         self.lock, self.broken, self.newest, self.unreadable = asyncio.Lock(), None, None, False
+        self.publishing = asyncio.Lock()
 
     def start(self):
         self.task = asyncio.create_task(self._run())
@@ -82,6 +86,14 @@ class Mailbox:
                     self.broken = error
                 raise
 
+    @asynccontextmanager
+    async def publisher(self):
+        """A post has a page of its own, so the messages go on meanwhile. The browser stays open until it is done."""
+        async with self.publishing:
+            if self.client is None:
+                raise InboxError("ACCOUNT_NOT_READY", f"This account is not connected to {self.network.title} now.", 3)
+            yield self.client
+
     async def _run(self):
         pause = RETRY[0]
         while True:
@@ -91,7 +103,12 @@ class Mailbox:
                         client = await self.network.client(context).open()
                         self.state.bind(self.account, client.me, client.handle, client.name)
                         self.client, self.status, self.error, self.broken, pause = client, "ready", None, None, RETRY[0]
-                        await self._watch()
+                        try:
+                            await self._watch()
+                        finally:
+                            self.client, self.status = None, "starting"
+                            async with self.publishing:
+                                pass  # a post is halfway: closing the browser now would leave it uncertain
             except InboxError as error:
                 self.error = error.json()
                 self.status = "signed_out" if error.code in SIGN_IN_AGAIN else "error"
@@ -159,12 +176,14 @@ class Service:
     def __init__(self, network: Network, state: State, session=browser_session):
         self.network, self.state, self.session = network, state, session
         self.events, self.boxes, self.logins, self.failed = Events(), {}, {}, {}
+        self.jobs = {}   # account -> (request ID, fingerprint, task) of the post being published
 
     def open(self, account: str):
         self.boxes[account] = Mailbox(self.network, self.state, account, self.events, self.session)
         self.boxes[account].start()
 
     async def close(self):
+        await asyncio.gather(*(self._interrupt(a) for a in list(self.jobs)))
         for task in self.logins.values():
             task.cancel()
         await asyncio.gather(*self.logins.values(), *(b.stop() for b in self.boxes.values()), return_exceptions=True)
@@ -193,8 +212,72 @@ class Service:
             number += 1
         return f"{self.network.id}-{number}"
 
+    def uploads(self):
+        return private_dir(self.state.root / "uploads")
+
+    async def publish(self, account: str, reader) -> dict:
+        """Takes a post and publishes it in the background; post() tells how it went."""
+        if self.network.publishing is None:
+            raise InboxError("NOT_SUPPORTED", f"Posts on {self.network.title} are not supported.")
+        if self.box(account).client is None:
+            raise InboxError("ACCOUNT_NOT_READY", f"This account is not connected to {self.network.title} now.", 3)
+        folder = private_dir(self.uploads() / secrets.token_hex(8))
+        try:
+            request, post, fingerprint = await received(self.network.publishing, reader, folder)
+            if self.network.publishing.check:
+                await asyncio.to_thread(self.network.publishing.check, post)
+            # From here to the new task nothing waits, so two posts cannot start together.
+            running = self.jobs.get(account)
+            if running and running[:2] != (request, fingerprint):
+                raise InboxError("PUBLISH_RUNNING", "Another post of this account is being published.", 3)
+            if not running and accept(self.network, self.state, account, request, post, fingerprint) is None:
+                self.jobs[account] = request, fingerprint, asyncio.create_task(self._publish(account, request, post))
+                folder = None  # the task removes it
+        finally:
+            if folder:
+                shutil.rmtree(folder, ignore_errors=True)
+        return self.post(account, request)
+
+    async def _publish(self, account: str, request: str, post):
+        try:
+            async with self.box(account).publisher() as client:
+                await publish(self.network, self.state, account, request, post, client)
+        except InboxError as error:
+            row = self.state.get(account, request)
+            if row["status"] == "preparing":
+                self.state.finish(account, request, "failed", error.json())
+        except Exception as error:
+            print(f"{account}: {type(error).__name__}", file=sys.stderr)  # the journal failed; settled() reads what it still says
+        finally:
+            shutil.rmtree(post.folder, ignore_errors=True)
+            self.jobs.pop(account, None)
+
+    async def _interrupt(self, account: str):
+        if account in self.jobs:
+            task = self.jobs[account][-1]
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self.jobs.pop(account, None)  # a task cancelled before its first step could not
+
+    def _settled(self, row: dict) -> dict:
+        running = self.jobs.get(row["account"])
+        return output(row if running and running[0] == row["request_id"] else settled(self.state, row))
+
+    def post(self, account: str, request: str) -> dict:
+        self.state.account(account)
+        row = self.state.get(account, request)
+        if row is None or row["conversation"] != POSTS:
+            raise InboxError("REQUEST_NOT_FOUND", "There is no such post.")
+        return self._settled(row)
+
+    def posts(self, account: str, limit: int) -> list[dict]:
+        self.state.account(account)
+        return [self._settled(row) for row in self.state.posts(account, page_size(limit))]
+
     def login(self, account: str):
         account_name(account)
+        if account in self.jobs:
+            raise InboxError("PUBLISH_RUNNING", "A post of this account is being published.", 3)
         if self.logins:
             raise InboxError("LOGIN_RUNNING", "A sign-in window is already open.", 3)
         self.failed.clear()
@@ -222,6 +305,7 @@ class Service:
         if login:
             login.cancel()
             await asyncio.gather(login, return_exceptions=True)
+        await self._interrupt(account)
         self.failed.pop(account, None)
         box = self.boxes.pop(account, None)
         if box:
@@ -308,6 +392,26 @@ def application(service: Service, token: str) -> web.Application:
         payload, code = await asyncio.shield(asyncio.ensure_future(work()))
         return web.json_response(payload, status=200 if code == 0 else 502)
 
+    @routes.get("/publishing")
+    async def publishing(_):
+        found = service.network.publishing
+        return web.json_response({"publishing": {**found.json(), "daily_posts": service.network.daily_posts()} if found else None})
+
+    @routes.post("/accounts/{account}/posts")
+    async def add_post(request):
+        if not request.content_type.startswith("multipart/"):
+            raise InboxError("INVALID_ARGUMENTS", "Send the post as multipart/form-data.")
+        post = await service.publish(request.match_info["account"], await request.multipart())
+        return web.json_response(post, status=202 if post["status"] in {"preparing", "submitting"} else 200)
+
+    @routes.get("/accounts/{account}/posts")
+    async def posts(request):
+        return web.json_response({"posts": service.posts(request.match_info["account"], number(request, "limit", PAGE))})
+
+    @routes.get("/accounts/{account}/posts/{request_id}")
+    async def one_post(request):
+        return web.json_response(service.post(request.match_info["account"], request.match_info["request_id"]))
+
     @routes.get("/events")
     async def events(request):
         return web.json_response(await service.events.after(request.query.get("after", ""), min(number(request, "wait", 25), 55)))
@@ -316,6 +420,7 @@ def application(service: Service, token: str) -> web.Application:
     app.add_routes(routes)
 
     async def start(_):
+        shutil.rmtree(service.uploads(), ignore_errors=True)  # of a service that was killed
         for account in service.state.accounts():
             service.open(account["account"])
 
