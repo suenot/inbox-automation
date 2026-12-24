@@ -1,11 +1,11 @@
-"""One journaled send: a message is never sent twice for the same request ID."""
+"""One journaled act: a message or a post never leaves twice for the same request ID."""
 
 import hashlib
 import json
 
-from .errors import InboxError
+from .errors import InboxError, Refused
 from .network import Network
-from .state import State, canonical, request_id
+from .state import POSTS, State, canonical, request_id
 
 
 def text_value(text, longest: int) -> str:
@@ -16,6 +16,10 @@ def text_value(text, longest: int) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def digest(value) -> str:
+    return hashlib.sha256(canonical(value).encode()).hexdigest()
+
+
 def output(row: dict) -> dict:
     return {"request_id": row["request_id"], "conversation": row["conversation"], "status": row["status"],
             "message": json.loads(row["result"]) if row["result"] else None,
@@ -23,32 +27,25 @@ def output(row: dict) -> dict:
 
 
 def unrecorded() -> InboxError:
-    return InboxError("SUBMISSION_UNCERTAIN", "The message may have been sent, but the journal could not record it; look at the conversation before another request.", 4)
+    return InboxError("SUBMISSION_UNCERTAIN", "It may have been sent, but the journal could not record it; look whether it arrived before another request.", 4)
 
 
-async def send(network: Network, state: State, account: str, request: str, conversation: str, text: str, client, dry_run=False):
-    """Returns (payload, exit code). The caller serializes sends of one account."""
-    request_id(request)
-    text = text_value(text, network.max_text)
-    state.account(account)
-    if dry_run:
-        await client.send(conversation, text, None)
-        return {"request_id": request, "conversation": conversation, "status": "dry_run", "message": None, "error": None}, 0
-    # The journal keeps a digest, not the text of a private message.
-    fingerprint = hashlib.sha256(canonical([conversation, text]).encode()).hexdigest()
+def repeated(state: State, account: str, request: str, fingerprint: str) -> dict | None:
+    """The row of a request that has already left. None: it may go on."""
     row = state.get(account, request)
-    if row:
-        if row["fingerprint"] != fingerprint:
-            raise InboxError("REQUEST_CONFLICT", "This request ID was already used for a different message.")
-        try:
-            row = state.recover(row)
-        except Exception:
-            raise unrecorded() from None
-        if row["status"] in {"sent", "uncertain"}:
-            return output(row), 0 if row["status"] == "sent" else 4
-    if state.sent_count(account) >= network.daily_budget():
-        raise InboxError("DAILY_BUDGET", "The daily send budget of this account is used up.", 3)
-    state.start(account, request, conversation, fingerprint)
+    if not row:
+        return None
+    if row["fingerprint"] != fingerprint:
+        raise InboxError("REQUEST_CONFLICT", "This request ID was already used for something else.")
+    try:
+        row = state.recover(row)
+    except Exception:
+        raise unrecorded() from None
+    return row if row["status"] in {"sent", "uncertain"} else None
+
+
+async def once(network: Network, state: State, account: str, request: str, act) -> tuple[dict, int]:
+    """Runs act(before_send) for a started request and returns its row and the exit code. The caller serializes the acts of one page."""
     submitted = False
 
     def before_send():
@@ -58,20 +55,21 @@ async def send(network: Network, state: State, account: str, request: str, conve
 
     async def work():
         try:
-            message = await client.send(conversation, text, before_send)
+            result = await act(before_send)
         except BaseException as exc:
             if isinstance(exc, InboxError):
                 error = exc
             elif submitted:
-                error = InboxError("SUBMISSION_UNCERTAIN", f"{network.title} did not confirm the send; look at the conversation before another request.", 4)
+                error = InboxError("SUBMISSION_UNCERTAIN", f"{network.title} did not confirm it; look whether it arrived before another request.", 4)
             else:
-                error = InboxError("TECHNICAL_FAILURE", "The send failed before anything was sent.", 3)
-            state.finish(account, request, "uncertain" if submitted else "failed", error.json())
+                error = InboxError("TECHNICAL_FAILURE", "It failed before anything was sent.", 3)
+            unknown = submitted and not isinstance(exc, Refused)
+            state.finish(account, request, "uncertain" if unknown else "failed", error.json())
             if not isinstance(exc, Exception):
                 raise
-            return output(state.get(account, request)), 4 if submitted else error.exit_code
-        state.finish(account, request, "sent", result=message)
-        return output(state.get(account, request)), 0
+            return state.get(account, request), 4 if unknown else error.exit_code
+        state.finish(account, request, "sent", result=result)
+        return state.get(account, request), 0
 
     try:
         return await work()
@@ -80,3 +78,24 @@ async def send(network: Network, state: State, account: str, request: str, conve
             raise
         # Only the journal can fail here. Its row still says "submitting", so this request is never sent again.
         raise unrecorded() from None
+
+
+async def send(network: Network, state: State, account: str, request: str, conversation: str, text: str, client, dry_run=False):
+    """Returns (payload, exit code)."""
+    request_id(request)
+    text = text_value(text, network.max_text)
+    state.account(account)
+    if dry_run:
+        await client.send(conversation, text, None)
+        return {"request_id": request, "conversation": conversation, "status": "dry_run", "message": None, "error": None}, 0
+    if conversation == POSTS:
+        raise InboxError("INVALID_CONVERSATION", "Take the conversation id from the conversations list.")
+    fingerprint = digest([conversation, text])  # the journal keeps a digest, not the text of a private message
+    row = repeated(state, account, request, fingerprint)
+    if row:
+        return output(row), 0 if row["status"] == "sent" else 4
+    if state.sent_count(account) >= network.daily_budget():
+        raise InboxError("DAILY_BUDGET", "The daily send budget of this account is used up.", 3)
+    state.start(account, request, conversation, fingerprint)
+    row, code = await once(network, state, account, request, lambda before_send: client.send(conversation, text, before_send))
+    return output(row), code

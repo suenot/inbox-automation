@@ -2,7 +2,9 @@
 
 from contextlib import asynccontextmanager
 
-from inbox_automation import Client, InboxError, Network, before_time, page_size
+import asyncio
+
+from inbox_automation import Client, InboxError, Kind, Network, Publishing, Refused, before_time, page_size
 
 
 def message(number, at, text="hi", outgoing=False):
@@ -15,6 +17,8 @@ class Context:
         self.mailbox, self.signed_in, self.opened, self.sent, self.changes = mailbox, True, [], [], 0
         self.reading_marks_read = False
         self.pages = [self]
+        self.posts, self.gate, self.refuse = [], asyncio.Event(), None
+        self.gate.set()
 
     def on(self, *_):
         pass
@@ -56,12 +60,31 @@ class Demo(Client):
         self.context.sent.append(text)
         return message(9, 9000, text, True)
 
+    async def publish(self, post, before_send):
+        await self.context.gate.wait()
+        files = [path.read_bytes() for path in post.media]
+        if self.context.refuse == "before":
+            raise InboxError("UI_CHANGED", "The page has changed.", 3)
+        if before_send is None:
+            return None
+        before_send()
+        if self.context.refuse == "no":
+            raise Refused("REJECTED", "Demo does not take the same text twice.")
+        self.context.posts.append((post.kind, post.text, files, post.audience, post.ai_generated))
+        if self.context.refuse == "after":
+            raise RuntimeError("private detail")
+        return "https://demo.example/p/1"
+
+
+PUBLISHING = Publishing(kinds=(Kind("text", needs_text=True), Kind("photo", (1, 1), (".jpg", ".png"), 1000), Kind("video", (1, 1), (".mp4",), 2_000_000)),
+                        max_text=100, audiences=("public", "friends"), daily_posts=2)
+
 
 async def signed_in(context):
     return context.signed_in
 
 
-NETWORK = Network(id="demo", title="Demo", login_url="https://demo.example/login", signed_in=signed_in, client=Demo, port=8799)
+NETWORK = Network(id="demo", title="Demo", login_url="https://demo.example/login", signed_in=signed_in, client=Demo, port=8799, publishing=PUBLISHING)
 
 
 def session_of(context):
