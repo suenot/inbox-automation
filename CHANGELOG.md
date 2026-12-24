@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-24
+
+### Fixed
+
+- When a message left and the journal could not be written after that (a full disk), `send` ended with exit code 3, which means that nothing was sent. It now says `SUBMISSION_UNCERTAIN` with exit code 4. The same request ID was refused before too, but a caller that trusted the code could have sent the text again under a new one.
+
 ## [0.3.2] - 2026-12-24
 
 ### Fixed

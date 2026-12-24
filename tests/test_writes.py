@@ -1,4 +1,5 @@
 import asyncio
+import sqlite3
 
 import pytest
 
@@ -60,6 +61,26 @@ async def test_failure_after_the_boundary_is_never_retried(state, error):
     assert (payload["status"], code) == ("uncertain", 4)
     again = Client()
     assert (await send(NETWORK, state, "main", "r1", "c1", "hello", again))[1] == 4 and again.calls == 0
+
+
+@pytest.mark.parametrize("client", [Client(), Client(fail_after=RuntimeError("x"))])
+async def test_a_journal_that_fails_after_the_boundary_does_not_look_like_nothing_sent(state, monkeypatch, client):
+    client.calls = client.sent = 0
+    finish = state.finish
+
+    def full(account, request, status, *args, **kwargs):
+        if status != "submitting":
+            raise sqlite3.OperationalError("database or disk is full")
+        finish(account, request, status, *args, **kwargs)
+
+    monkeypatch.setattr(state, "finish", full)
+    for _ in range(2):  # the send, and the same request again while the journal still fails
+        with pytest.raises(InboxError) as failure:
+            await send(NETWORK, state, "main", "r1", "c1", "hello", client)
+        assert (failure.value.code, failure.value.exit_code, client.calls) == ("SUBMISSION_UNCERTAIN", 4, 1)
+    monkeypatch.undo()
+    payload, code = await send(NETWORK, state, "main", "r1", "c1", "hello", client)
+    assert (payload["status"], code, client.calls) == ("uncertain", 4, 1)
 
 
 async def test_cancellation_after_the_boundary_is_recorded(state):

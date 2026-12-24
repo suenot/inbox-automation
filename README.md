@@ -13,7 +13,7 @@ A network package describes its network and drives its page. This core does the 
 ## Add a network
 
 ```toml
-dependencies = ["inbox-automation @ git+https://github.com/suenot/inbox-automation@v0.3.2"]
+dependencies = ["inbox-automation @ git+https://github.com/suenot/inbox-automation@v0.3.3"]
 
 [project.scripts]
 demo-automation = "demo_automation.inbox:main"
