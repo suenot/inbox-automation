@@ -6,7 +6,7 @@
 
 ### Fixed
 
-- New messages are no longer lost when a conversation cannot be read. The service marked every conversation of a look as seen before it read them, so one failed read dropped the events of that conversation and of all those after it. A conversation now counts as seen only after its events are out; the service opens the mailbox again and repeats the read. If it fails again, the newest message is reported from the list.
+- One failed read no longer drops new-message events. The service marked every conversation of a look as seen before it read them, so one failed read dropped the events of that conversation and of all those after it. A conversation now counts as seen only after its events are out; the service opens the mailbox again and repeats the read. If it fails again, only the newest message of that conversation is reported, from the list.
 
 ## [0.3.3] - 2026-12-24
 
