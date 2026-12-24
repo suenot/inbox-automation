@@ -3,7 +3,7 @@
 import hashlib
 import json
 
-from .errors import InboxError
+from .errors import InboxError, Refused
 from .network import Network
 from .state import POSTS, State, canonical, request_id
 
@@ -63,10 +63,11 @@ async def once(network: Network, state: State, account: str, request: str, act) 
                 error = InboxError("SUBMISSION_UNCERTAIN", f"{network.title} did not confirm it; look whether it arrived before another request.", 4)
             else:
                 error = InboxError("TECHNICAL_FAILURE", "It failed before anything was sent.", 3)
-            state.finish(account, request, "uncertain" if submitted else "failed", error.json())
+            unknown = submitted and not isinstance(exc, Refused)
+            state.finish(account, request, "uncertain" if unknown else "failed", error.json())
             if not isinstance(exc, Exception):
                 raise
-            return state.get(account, request), 4 if submitted else error.exit_code
+            return state.get(account, request), 4 if unknown else error.exit_code
         state.finish(account, request, "sent", result=result)
         return state.get(account, request), 0
 

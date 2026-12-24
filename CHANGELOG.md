@@ -8,6 +8,7 @@
 
 - Posts. A network that sets `Network.publishing` and gives its client `publish` gets `GET /publishing`, `POST` and `GET /accounts/{account}/posts` and the command `publish`, with the same promise as messages: one click per request ID, never repeated after an unknown outcome. Files are uploaded with the request, checked before the page is opened and removed after it.
 - `<ID>_AUTOMATION_DAILY_POSTS`: a daily limit of posts, apart from the one of messages.
+- `Refused`: a client raises it when the network answers the click with a clear no. The request is then `failed` instead of `uncertain` and may be repeated.
 
 ### Changed
 

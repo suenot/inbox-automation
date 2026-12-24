@@ -130,7 +130,7 @@ async def test_the_browser_stays_open_until_the_post_is_done(api):
     await until(lambda: box.status == "ready")
 
 
-@pytest.mark.parametrize("refuse, status, code", [("before", "failed", "UI_CHANGED"), ("after", "uncertain", "SUBMISSION_UNCERTAIN")])
+@pytest.mark.parametrize("refuse, status, code", [("before", "failed", "UI_CHANGED"), ("no", "failed", "REJECTED"), ("after", "uncertain", "SUBMISSION_UNCERTAIN")])
 async def test_only_a_post_that_did_not_leave_may_be_repeated(api, refuse, status, code):
     api.context.refuse = refuse
     await add(api)
@@ -138,7 +138,7 @@ async def test_only_a_post_that_did_not_leave_may_be_repeated(api, refuse, statu
     assert (post["status"], post["error"]["code"]) == (status, code) and "private" not in str(post)
     api.context.refuse = None
     await add(api)
-    assert (await done(api))["status"] == ("published" if refuse == "before" else "uncertain")
+    assert (await done(api))["status"] == ("uncertain" if refuse == "after" else "published")
     assert len(api.context.posts) == 1
 
 

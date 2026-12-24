@@ -11,7 +11,7 @@ import sqlite3
 
 from .errors import InboxError
 
-TRANSITIONS = {"preparing": {"failed", "submitting"}, "submitting": {"uncertain", "sent"}, "uncertain": {"uncertain"}}
+TRANSITIONS = {"preparing": {"failed", "submitting"}, "submitting": {"failed", "uncertain", "sent"}, "uncertain": {"uncertain"}}
 INTERRUPTED = {"code": "INTERRUPTED_SUBMISSION", "message": "Interrupted at the last step; look whether it arrived before another request."}
 POSTS = "@posts"   # stands in the journal where a message has its conversation
 

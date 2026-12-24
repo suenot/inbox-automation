@@ -42,7 +42,8 @@ main = partial(run, NETWORK)
 Rules the core relies on:
 
 - A message id is `<milliseconds>.<the network's id>`. The time orders messages and is the cursor of older pages.
-- `send` calls `before_send()` right before the one irreversible click. A failure before it may be retried; after it the request stays `uncertain` and is never repeated.
+- `send` calls `before_send()` right before the one irreversible click. A failure before it may be retried.
+- When the network answers that click with a clear no, raise `Refused`: the request is `failed` and may be repeated. Any other failure after the click leaves it `uncertain`.
 - `send` without `before_send` checks everything except the click.
 - `send` returns the id and time the network gave the message, never invented ones. When the network accepts a message without naming it, `accepted_message` finds it in the conversation; the client passes the ids it read right before the click, so an earlier message with the same words is not mistaken for the new one. If the message does not show up there, the request is `uncertain`.
 - `signed_in` is asked once a second while the window is open. It may also lead the owner through a second step, for example a chat PIN.

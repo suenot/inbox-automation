@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 
 import asyncio
 
-from inbox_automation import Client, InboxError, Kind, Network, Publishing, before_time, page_size
+from inbox_automation import Client, InboxError, Kind, Network, Publishing, Refused, before_time, page_size
 
 
 def message(number, at, text="hi", outgoing=False):
@@ -68,6 +68,8 @@ class Demo(Client):
         if before_send is None:
             return None
         before_send()
+        if self.context.refuse == "no":
+            raise Refused("REJECTED", "Demo does not take the same text twice.")
         self.context.posts.append((post.kind, post.text, files, post.audience, post.ai_generated))
         if self.context.refuse == "after":
             raise RuntimeError("private detail")

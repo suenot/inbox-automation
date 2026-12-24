@@ -9,3 +9,10 @@ class InboxError(Exception):
 
     def json(self):
         return {"code": self.code, "message": self.message}
+
+
+class Refused(InboxError):
+    """The network answered the click with a clear no. Nothing left, so the same request may be sent again."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(code, message, 3)
