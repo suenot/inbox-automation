@@ -119,7 +119,7 @@ class Mailbox:
 
     async def _collect(self, client):
         # The start remembers more than it watches: when one of the newest is deleted, an old one moves up into the page, and that is not news.
-        conversations = await client.conversations(PAGE if self.newest else MOST)
+        conversations = await client.conversations(MOST if self.newest is None else PAGE)
         known, self.newest = self.newest, {**(self.newest or {}), **{c["id"]: c["last_message"] for c in conversations}}
         if known is None:
             return  # the first look is the starting point, not news

@@ -4,6 +4,7 @@ A conversation is {id, title, group, participants, unread, can_reply, folder, up
 A message is {id, sender {id, handle, name}, outgoing, text, subject, created_at, edited, deleted, attachments [{kind, name}]}.
 A message id is "<milliseconds>.<the network's id>": the time orders messages and serves as the cursor of older pages.
 A network that does not say when a message was written puts there a number that keeps the order and never changes; created_at tells the time as well as it is known.
+A message the client has just sent always has its time there: a send is confirmed by it.
 """
 
 import asyncio
