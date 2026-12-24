@@ -100,6 +100,15 @@ async def test_an_old_conversation_that_moves_up_is_not_news(api):
     assert await news(api, 1, message(2, 2000, "new")) == ["new"]
 
 
+async def test_news_behind_the_watched_page_is_not_lost(api):
+    api.context.mailbox |= {f"busy{n}": [message(100 + n, 900 - n, "old")] for n in range(30)}
+    await signed(api)
+    await asyncio.sleep(0.1)
+    for n in range(30):
+        api.context.mailbox[f"busy{n}"].append(message(200 + n, 3000 - n, f"new{n}"))
+    assert sorted(await news(api, 31, message(2, 4000, "new"))) == sorted(["new", *(f"new{n}" for n in range(30))])
+
+
 async def test_an_ended_session_stops_and_says_so(api):
     await signed(api)
     api.context.signed_in = False

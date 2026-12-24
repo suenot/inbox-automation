@@ -5,7 +5,7 @@ It is a library. To read and send messages, install the package of your network.
 
 A network package describes its network and drives its page. This core does the rest:
 
-- a sign-in window and one private browser profile per account ([Camoufox](https://github.com/daijro/camoufox));
+- a sign-in window and one private browser profile per account ([Camoufox](https://github.com/daijro/camoufox); on Linux also install the system package `xvfb`, because a browser without a window runs on a virtual display there);
 - a journal, so a message is never sent twice for the same request ID, and a daily send limit;
 - `serve`: one HTTP API on 127.0.0.1, the same for every network, with new messages as events;
 - the command line, with one line of JSON per command and fixed exit codes.
@@ -13,7 +13,7 @@ A network package describes its network and drives its page. This core does the 
 ## Add a network
 
 ```toml
-dependencies = ["inbox-automation @ git+https://github.com/suenot/inbox-automation@v0.3.1"]
+dependencies = ["inbox-automation @ git+https://github.com/suenot/inbox-automation@v0.3.2"]
 
 [project.scripts]
 demo-automation = "demo_automation.inbox:main"
