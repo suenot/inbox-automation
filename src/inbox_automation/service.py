@@ -58,7 +58,7 @@ class Mailbox:
     def __init__(self, network: Network, state: State, account: str, events: Events, session=browser_session):
         self.network, self.state, self.account, self.events, self.session = network, state, account, events, session
         self.status, self.error, self.client, self.task = "starting", None, None, None
-        self.lock, self.broken, self.newest = asyncio.Lock(), None, None
+        self.lock, self.broken, self.newest, self.unreadable = asyncio.Lock(), None, None, False
 
     def start(self):
         self.task = asyncio.create_task(self._run())
@@ -123,20 +123,30 @@ class Mailbox:
         known = self.newest
         if known is not None and len(conversations) == PAGE and news_in(conversations[-1], known):
             conversations = await client.conversations(MOST)  # news to the end of the page: more may stand behind it
-        self.newest = {**(known or {}), **{c["id"]: c["last_message"] for c in conversations}}
         if known is None:
+            self.newest = {c["id"]: c["last_message"] for c in conversations}
             return  # the first look is the starting point, not news
         for item in reversed(conversations):
-            last, before = item["last_message"], known.get(item["id"])
-            if not news_in(item, known):
-                continue
-            news = [last]
-            if before and not getattr(client, "reading_marks_read", False):
-                # Some networks give whole seconds, so two messages can share a time; the known id marks the end.
-                news = list(takewhile(lambda m: m["id"] != before["id"] and message_time(m) >= message_time(before),
-                                      await client.messages(item["id"], PAGE))) or news
-            for message in reversed(news):
-                await self.events.add({"account": self.account, "conversation": item["id"], "message": message})
+            if news_in(item, known):
+                for message in reversed(await self._news(client, item, known.get(item["id"]))):
+                    await self.events.add({"account": self.account, "conversation": item["id"], "message": message})
+            known[item["id"]] = item["last_message"]  # only now: what a failed read leaves behind is still news at the next look
+
+    async def _news(self, client, item: dict, before: dict | None) -> list[dict]:
+        """The messages after the known one, newest first."""
+        last = item["last_message"]
+        if not before or getattr(client, "reading_marks_read", False):
+            return [last]
+        try:
+            history = await client.messages(item["id"], PAGE)
+        except Exception as error:
+            if not self.unreadable or getattr(error, "code", None) in SIGN_IN_AGAIN:
+                self.unreadable = True
+                raise  # the mailbox is opened again and the read repeated
+            return [last]  # it failed again; the list still names the newest message
+        self.unreadable = False
+        # Some networks give whole seconds, so two messages can share a time; the known id marks the end.
+        return list(takewhile(lambda m: m["id"] != before["id"] and message_time(m) >= message_time(before), history)) or [last]
 
 
 def news_in(item: dict, known: dict) -> bool:
